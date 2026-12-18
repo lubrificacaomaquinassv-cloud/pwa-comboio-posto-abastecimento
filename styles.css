@@ -75,6 +75,20 @@ body {
   font-weight: 600;
 }
 
+.sync-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+  align-items: center;
+  margin-top: 0.35rem;
+}
+
+.sync-rescue-link {
+  color: #0b6bcb;
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+
 .connection-status.online {
   color: #127446;
 }

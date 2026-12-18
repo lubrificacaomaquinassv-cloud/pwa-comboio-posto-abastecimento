@@ -891,7 +891,16 @@ window.addEventListener("online", updateConnectionStatus);
 window.addEventListener("offline", updateConnectionStatus);
 window.addEventListener("online", processPendingSyncEvents);
 
-const SW_URL = "./sw.js?v=24";
+const SW_URL = "./sw.js?v=25";
+
+document.getElementById("btn-sync-now")?.addEventListener("click", async () => {
+  updateDbSyncStatus("Reenviando pendentes...");
+  await processPendingSyncEvents();
+  const left = getPendingSyncEvents().length;
+  if (left === 0) {
+    updateDbSyncStatus("Sincronizacao com banco em dia.");
+  }
+});
 
 if ("serviceWorker" in navigator) {
   window.addEventListener("load", async () => {
@@ -900,6 +909,16 @@ if ("serviceWorker" in navigator) {
         updateViaCache: "none",
       });
       reg.update();
+      // Força troca de SW antigo (PWA zombie) quando houver worker esperando.
+      if (reg.waiting) {
+        reg.waiting.postMessage({ type: "SKIP_WAITING" });
+      }
+      navigator.serviceWorker.addEventListener("controllerchange", () => {
+        // Evita loop: só recarrega uma vez por sessão após update.
+        if (sessionStorage.getItem("sw-refreshed-v25")) return;
+        sessionStorage.setItem("sw-refreshed-v25", "1");
+        location.reload();
+      });
     } catch (error) {
       console.error("Falha ao registrar service worker:", error);
     }

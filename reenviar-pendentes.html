@@ -7,16 +7,39 @@
     <style>
       body {
         font-family: system-ui, sans-serif;
-        max-width: 720px;
+        max-width: 820px;
         margin: 24px auto;
         padding: 0 16px;
         line-height: 1.5;
+        color: #122;
+      }
+      .warn {
+        background: #fff3cd;
+        border: 1px solid #e6c200;
+        padding: 12px 14px;
+        border-radius: 8px;
+        margin: 12px 0;
+      }
+      .box {
+        background: #f6f8fa;
+        border: 1px solid #d0d7de;
+        padding: 12px 14px;
+        border-radius: 8px;
+        margin: 12px 0;
       }
       pre {
         background: #f4f4f4;
         padding: 12px;
         overflow: auto;
         font-size: 12px;
+        max-height: 280px;
+      }
+      textarea {
+        width: 100%;
+        min-height: 140px;
+        font-family: ui-monospace, monospace;
+        font-size: 12px;
+        box-sizing: border-box;
       }
       button {
         margin: 8px 8px 8px 0;
@@ -29,21 +52,52 @@
       .err {
         color: #c33;
       }
+      code {
+        background: #eee;
+        padding: 1px 4px;
+        border-radius: 3px;
+      }
     </style>
-    <script src="./config.js"></script>
+    <script src="./config.js?v=25"></script>
   </head>
   <body>
     <h1>Reenviar lançamentos do PWA posto</h1>
-    <p>
-      Abra esta página <strong>no mesmo navegador</strong> em que você lançou pelo app (Chrome/Edge).
-      Ela lê o <code>localStorage</code> do app e tenta gravar no Supabase.
-    </p>
-    <p>
-      Use por <strong>http://localhost</strong> (veja abaixo) — abrir só o arquivo
-      <code>index.html</code> às vezes bloqueia a API.
-    </p>
-    <button type="button" id="btn-scan">1. Ler fila e registros locais</button>
-    <button type="button" id="btn-send">2. Enviar ao Supabase</button>
+
+    <div class="warn">
+      <strong>Se F5 não resolveu:</strong> o app antigo em
+      <code>massv-cloud.github.io/pwa-abastecimento</code> morreu (404). Os 9 lançamentos
+      continuam no <em>localStorage desse site antigo</em>. F5 na URL nova
+      (<code>lubrificacaomaquinassv-cloud...</code>) <strong>não vê</strong> esses dados.
+      Use o passo A (mesmo site) ou o passo B (copiar/colar do app antigo).
+    </div>
+
+    <div class="box">
+      <strong>Passo A — mesmo navegador / mesma URL do app</strong>
+      <br />
+      Abra esta página no Chrome/Edge onde lançou. Depois:
+      <br />
+      <button type="button" id="btn-scan">1. Ler fila local</button>
+      <button type="button" id="btn-send">2. Enviar ao Supabase</button>
+      <button type="button" id="btn-clear">3. Limpar fila (só após OK)</button>
+    </div>
+
+    <div class="box">
+      <strong>Passo B — app antigo / PWA instalado (recomendado agora)</strong>
+      <ol>
+        <li>Abra o app do posto onde ainda aparece “X aguardando envio”.</li>
+        <li>Aperte <code>F12</code> → aba <strong>Application</strong> (ou Aplicativo).</li>
+        <li>Em <strong>Local Storage</strong>, clique na origem do site.</li>
+        <li>Copie o valor de <code>comboio-pending-sync-events</code> (e se quiser também
+          <code>comboio-fuel-records</code>).</li>
+        <li>Cole abaixo e clique em <strong>Usar texto colado</strong>, depois
+          <strong>2. Enviar ao Supabase</strong>.</li>
+      </ol>
+      <label for="paste-json">Cole aqui o JSON da fila ou dos registros:</label>
+      <textarea id="paste-json" placeholder='[{"id":"...","type":"abastecimento","payload":{...}}] ou lista de registros do posto'></textarea>
+      <br />
+      <button type="button" id="btn-paste">Usar texto colado</button>
+    </div>
+
     <div id="out"></div>
 
     <script>
@@ -56,25 +110,93 @@
         document.getElementById("out").insertAdjacentHTML("beforeend", html + "<br>");
       }
 
+      function clearLog() {
+        document.getElementById("out").innerHTML = "";
+      }
+
+      function toIso(value) {
+        if (!value) return new Date().toISOString();
+        if (typeof value === "string" && value.length === 16 && value.indexOf("T") === 10) {
+          const d = new Date(value);
+          if (!Number.isNaN(d.getTime())) return d.toISOString();
+        }
+        const d = new Date(value);
+        if (!Number.isNaN(d.getTime())) return d.toISOString();
+        return new Date().toISOString();
+      }
+
       function buildRow(payload) {
-        const createdAt = payload.createdAt || new Date().toISOString();
+        const createdAt = toIso(
+          payload.dateTimeLocal || payload.createdAt || payload.fuelDateTime
+        );
         return {
           id: payload.id,
           vehicle: String(payload.vehicle || "").trim(),
           fuel_type: String(payload.fuelType || "").trim(),
           liters: Number(payload.liters),
-          operator: String(payload.operatorDriver || "").trim() || null,
-          hourmeter: String(payload.hourmeterOdometer || "").trim() || null,
+          operator: String(payload.operatorDriver || payload.operator || "").trim() || null,
+          hourmeter: String(payload.hourmeterOdometer || payload.hourmeter || "").trim() || null,
           work_front: String(payload.workFront || "").trim() || null,
           work_type: String(payload.workType || "").trim() || null,
           frente_trabalho: String(payload.workFront || "").trim() || null,
           created_at: createdAt,
-          origem: "POSTO",
+        };
+      }
+
+      function isTransferPayload(p) {
+        return (
+          p &&
+          (p.kind === "transferencia" ||
+            String(p.vehicle || "").toUpperCase() === "TRANSFERENCIA")
+        );
+      }
+
+      function collectFromPendingAndRecords(pending, records) {
+        const fromPending = (pending || [])
+          .filter((e) => e && (e.type === "abastecimento" || e.type === "transferencia"))
+          .map((e) => e.payload)
+          .filter(Boolean);
+        const fromRecords = (records || []).filter(
+          (r) => r && (r.source === "posto" || !r.source)
+        );
+        const byId = new Map();
+        [...fromRecords, ...fromPending].forEach((p) => {
+          if (p && p.id) byId.set(p.id, p);
+        });
+        return {
+          pendingCount: (pending || []).length,
+          recordCount: fromRecords.length,
+          payloads: [...byId.values()],
+        };
+      }
+
+      function parsePasted(text) {
+        const raw = JSON.parse(text);
+        if (!Array.isArray(raw)) {
+          throw new Error("JSON precisa ser uma lista (array).");
+        }
+        if (!raw.length) return { pendingCount: 0, recordCount: 0, payloads: [] };
+
+        // Fila de sync: [{type, payload, ...}]
+        if (raw[0] && raw[0].payload && raw[0].type) {
+          return collectFromPendingAndRecords(raw, []);
+        }
+        // Registros locais do posto
+        if (raw[0] && (raw[0].vehicle || raw[0].fuelType || raw[0].kind)) {
+          return collectFromPendingAndRecords([], raw);
+        }
+        // Já é lista de payloads
+        return {
+          pendingCount: 0,
+          recordCount: raw.length,
+          payloads: raw.filter((p) => p && p.id),
         };
       }
 
       async function postTransfer(payload) {
-        const data = String(payload.data || String(payload.dateTimeLocal || payload.createdAt || "").slice(0, 10));
+        const data = String(
+          payload.data || String(payload.dateTimeLocal || payload.createdAt || "").slice(0, 10)
+        );
         const liters = Number(payload.liters);
         const check = await fetch(
           SB_URL +
@@ -88,14 +210,21 @@
         if (check.ok) {
           const rows = await check.json();
           const marker = payload.id ? "app:" + payload.id : "";
-          const already = Array.isArray(rows) && rows.some((row) => {
-            const obs = String(row.observacao || "");
-            return (marker && obs.indexOf(marker) !== -1) || obs.indexOf("RECUPERADO DO APP") !== -1;
-          });
+          const already =
+            Array.isArray(rows) &&
+            rows.some((row) => {
+              const obs = String(row.observacao || "");
+              return marker && obs.indexOf(marker) !== -1;
+            });
           if (already) return { ok: true, status: 200, text: "ja gravada" };
         }
-        const createdAt = payload.createdAt || new Date().toISOString();
-        const obs = ["Responsavel: " + (payload.operator || ""), payload.observacao || "", payload.id ? "app:" + payload.id : ""]
+        const createdAt = toIso(payload.dateTimeLocal || payload.createdAt);
+        const obs = [
+          payload.operator ? "Responsavel: " + payload.operator : "",
+          payload.observacao || "",
+          "RECUPERADO DO APP",
+          payload.id ? "app:" + payload.id : "",
+        ]
           .filter(Boolean)
           .join(" | ");
         const row = {
@@ -104,7 +233,10 @@
           origem: "POSTO",
           destino: "COMBOIO",
           quantidade_l: liters,
-          saldo_remanescente_l: payload.remanescenteL != null && payload.remanescenteL !== "" ? Number(payload.remanescenteL) : null,
+          saldo_remanescente_l:
+            payload.remanescenteL != null && payload.remanescenteL !== ""
+              ? Number(payload.remanescenteL)
+              : null,
           observacao: obs || null,
           created_at: createdAt,
         };
@@ -138,9 +270,32 @@
       }
 
       let payloads = [];
+      let lastOkIds = new Set();
+
+      function showScan(result, sourceLabel) {
+        payloads = result.payloads;
+        lastOkIds = new Set();
+        log(`<strong>Origem:</strong> ${sourceLabel}`);
+        log(`<strong>Fila pendente:</strong> ${result.pendingCount} evento(s)`);
+        log(`<strong>Registros locais:</strong> ${result.recordCount}`);
+        log(`<strong>A enviar (únicos):</strong> ${payloads.length}`);
+        if (payloads.length) {
+          const preview = payloads.map((p) => ({
+            id: p.id,
+            kind: p.kind || (isTransferPayload(p) ? "transferencia" : "abastecimento"),
+            vehicle: p.vehicle,
+            liters: p.liters,
+            fuelType: p.fuelType,
+            when: p.dateTimeLocal || p.createdAt,
+          }));
+          log("<pre>" + JSON.stringify(preview, null, 2) + "</pre>");
+        } else {
+          log('<span class="err">Nada encontrado para enviar.</span>');
+        }
+      }
 
       document.getElementById("btn-scan").onclick = () => {
-        document.getElementById("out").innerHTML = "";
+        clearLog();
         if (!SB_URL || !SB_KEY) {
           log('<span class="err">config.js sem SUPABASE_URL / ANON_KEY</span>');
           return;
@@ -153,42 +308,56 @@
         try {
           records = JSON.parse(localStorage.getItem(STORAGE_KEY) || "[]");
         } catch (_) {}
-        const fromPending = pending
-          .filter((e) => e.type === "abastecimento" || e.type === "transferencia")
-          .map((e) => e.payload);
-        const fromRecords = records
-          .filter((r) => r.source === "posto")
-          .map((r) => r);
-        const byId = new Map();
-        [...fromRecords, ...fromPending].forEach((p) => {
-          if (p && p.id) byId.set(p.id, p);
-        });
-        payloads = [...byId.values()];
-        log(`<strong>Fila pendente:</strong> ${pending.length} evento(s)`);
-        log(`<strong>Registros posto locais:</strong> ${fromRecords.length}`);
-        log(`<strong>A enviar (únicos):</strong> ${payloads.length}`);
-        if (payloads.length) {
-          log("<pre>" + JSON.stringify(payloads, null, 2) + "</pre>");
+        showScan(
+          collectFromPendingAndRecords(pending, records),
+          "localStorage desta URL (" + location.origin + location.pathname.replace(/[^/]+$/, "") + ")"
+        );
+      };
+
+      document.getElementById("btn-paste").onclick = () => {
+        clearLog();
+        if (!SB_URL || !SB_KEY) {
+          log('<span class="err">config.js sem SUPABASE_URL / ANON_KEY</span>');
+          return;
+        }
+        const text = document.getElementById("paste-json").value.trim();
+        if (!text) {
+          log('<span class="err">Cole o JSON antes.</span>');
+          return;
+        }
+        try {
+          showScan(parsePasted(text), "texto colado (app antigo / DevTools)");
+        } catch (e) {
+          log('<span class="err">JSON inválido: ' + e.message + "</span>");
         }
       };
 
       document.getElementById("btn-send").onclick = async () => {
         if (!payloads.length) {
-          log('<span class="err">Clique primeiro em "Ler fila e registros locais".</span>');
+          log('<span class="err">Leia a fila (passo A) ou cole o JSON (passo B) antes.</span>');
           return;
         }
         let ok = 0;
         let fail = 0;
+        lastOkIds = new Set();
         for (const p of payloads) {
-          const isTransfer = p.kind === "transferencia" || p.vehicle === "TRANSFERENCIA";
-          if (isTransfer) {
+          if (isTransferPayload(p)) {
             try {
               const r = await postTransfer(p);
               if (r.ok) {
-                log(`<span class="ok">OK transferência ${p.liters}L — ${r.text === "ja gravada" ? "já estava no banco" : "enviada"}</span>`);
+                log(
+                  `<span class="ok">OK transferência ${p.liters}L — ${
+                    r.text === "ja gravada" ? "já estava no banco" : "enviada"
+                  }</span>`
+                );
                 ok++;
+                if (p.id) lastOkIds.add(p.id);
               } else {
-                log(`<span class="err">Falha transferência: HTTP ${r.status} — ${r.text.slice(0, 200)}</span>`);
+                log(
+                  `<span class="err">Falha transferência: HTTP ${r.status} — ${String(
+                    r.text
+                  ).slice(0, 200)}</span>`
+                );
                 fail++;
               }
             } catch (e) {
@@ -208,9 +377,12 @@
             if (r.ok || (r.status === 409 && /duplicate|unique/i.test(r.text))) {
               log(`<span class="ok">OK ${row.vehicle} ${row.liters}L — id ${p.id}</span>`);
               ok++;
+              if (p.id) lastOkIds.add(p.id);
             } else {
               log(
-                `<span class="err">Falha ${row.vehicle}: HTTP ${r.status} — ${r.text.slice(0, 200)}</span>`
+                `<span class="err">Falha ${row.vehicle}: HTTP ${r.status} — ${String(
+                  r.text
+                ).slice(0, 200)}</span>`
               );
               fail++;
             }
@@ -221,7 +393,31 @@
         }
         log(`<strong>Resumo:</strong> ${ok} enviado(s), ${fail} falha(s).`);
         if (ok > 0) {
-          log("No app principal, a fila pode ser limpa manualmente se ainda aparecer pendente.");
+          log(
+            'Se esta página for a mesma origem do app, clique em <strong>3. Limpar fila</strong> para sumir o aviso vermelho.'
+          );
+        }
+      };
+
+      document.getElementById("btn-clear").onclick = () => {
+        if (!lastOkIds.size) {
+          log('<span class="err">Nenhum envio OK nesta sessão para limpar.</span>');
+          return;
+        }
+        try {
+          const pending = JSON.parse(localStorage.getItem(PENDING_KEY) || "[]");
+          const next = pending.filter((e) => {
+            const id = e && e.payload && e.payload.id;
+            return !id || !lastOkIds.has(id);
+          });
+          localStorage.setItem(PENDING_KEY, JSON.stringify(next));
+          log(
+            `<span class="ok">Fila local limpa: ${pending.length - next.length} removido(s), restam ${
+              next.length
+            }.</span>`
+          );
+        } catch (e) {
+          log(`<span class="err">Não foi possível limpar: ${e}</span>`);
         }
       };
     </script>
