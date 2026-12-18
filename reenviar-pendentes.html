@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Reenviar lançamentos posto → Supabase</title>
+    <style>
+      body {
+        font-family: system-ui, sans-serif;
+        max-width: 720px;
+        margin: 24px auto;
+        padding: 0 16px;
+        line-height: 1.5;
+      }
+      pre {
+        background: #f4f4f4;
+        padding: 12px;
+        overflow: auto;
+        font-size: 12px;
+      }
+      button {
+        margin: 8px 8px 8px 0;
+        padding: 10px 16px;
+        cursor: pointer;
+      }
+      .ok {
+        color: #0a7;
+      }
+      .err {
+        color: #c33;
+      }
+    </style>
+    <script src="./config.js"></script>
+  </head>
+  <body>
+    <h1>Reenviar lançamentos do PWA posto</h1>
+    <p>
+      Abra esta página <strong>no mesmo navegador</strong> em que você lançou pelo app (Chrome/Edge).
+      Ela lê o <code>localStorage</code> do app e tenta gravar no Supabase.
+    </p>
+    <p>
+      Use por <strong>http://localhost</strong> (veja abaixo) — abrir só o arquivo
+      <code>index.html</code> às vezes bloqueia a API.
+    </p>
+    <button type="button" id="btn-scan">1. Ler fila e registros locais</button>
+    <button type="button" id="btn-send">2. Enviar ao Supabase</button>
+    <div id="out"></div>
+
+    <script>
+      const STORAGE_KEY = "comboio-fuel-records";
+      const PENDING_KEY = "comboio-pending-sync-events";
+      const SB_URL = (window.SUPABASE_URL || "").replace(/\/$/, "");
+      const SB_KEY = window.SUPABASE_ANON_KEY || "";
+
+      function log(html) {
+        document.getElementById("out").insertAdjacentHTML("beforeend", html + "<br>");
+      }
+
+      function buildRow(payload) {
+        const createdAt = payload.createdAt || new Date().toISOString();
+        return {
+          id: payload.id,
+          vehicle: String(payload.vehicle || "").trim(),
+          fuel_type: String(payload.fuelType || "").trim(),
+          liters: Number(payload.liters),
+          operator: String(payload.operatorDriver || "").trim() || null,
+          hourmeter: String(payload.hourmeterOdometer || "").trim() || null,
+          work_front: String(payload.workFront || "").trim() || null,
+          work_type: String(payload.workType || "").trim() || null,
+          frente_trabalho: String(payload.workFront || "").trim() || null,
+          created_at: createdAt,
+          origem: "POSTO",
+        };
+      }
+
+      async function postTransfer(payload) {
+        const data = String(payload.data || String(payload.dateTimeLocal || payload.createdAt || "").slice(0, 10));
+        const liters = Number(payload.liters);
+        const check = await fetch(
+          SB_URL +
+            "/rest/v1/combustivel_transferencia?select=observacao&data=eq." +
+            encodeURIComponent(data) +
+            "&origem=eq.POSTO&destino=eq.COMBOIO&quantidade_l=eq." +
+            encodeURIComponent(String(liters)) +
+            "&limit=20",
+          { headers: { apikey: SB_KEY, Authorization: "Bearer " + SB_KEY } }
+        );
+        if (check.ok) {
+          const rows = await check.json();
+          const marker = payload.id ? "app:" + payload.id : "";
+          const already = Array.isArray(rows) && rows.some((row) => {
+            const obs = String(row.observacao || "");
+            return (marker && obs.indexOf(marker) !== -1) || obs.indexOf("RECUPERADO DO APP") !== -1;
+          });
+          if (already) return { ok: true, status: 200, text: "ja gravada" };
+        }
+        const createdAt = payload.createdAt || new Date().toISOString();
+        const obs = ["Responsavel: " + (payload.operator || ""), payload.observacao || "", payload.id ? "app:" + payload.id : ""]
+          .filter(Boolean)
+          .join(" | ");
+        const row = {
+          data: data,
+          combustivel: "DIESEL S-500 ADITIVADO",
+          origem: "POSTO",
+          destino: "COMBOIO",
+          quantidade_l: liters,
+          saldo_remanescente_l: payload.remanescenteL != null && payload.remanescenteL !== "" ? Number(payload.remanescenteL) : null,
+          observacao: obs || null,
+          created_at: createdAt,
+        };
+        const res = await fetch(SB_URL + "/rest/v1/combustivel_transferencia", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            apikey: SB_KEY,
+            Authorization: "Bearer " + SB_KEY,
+            Prefer: "return=minimal",
+          },
+          body: JSON.stringify(row),
+        });
+        const text = await res.text();
+        return { ok: res.ok || res.status === 201, status: res.status, text };
+      }
+
+      async function postRow(row) {
+        const res = await fetch(SB_URL + "/rest/v1/posto", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            apikey: SB_KEY,
+            Authorization: "Bearer " + SB_KEY,
+            Prefer: "return=minimal",
+          },
+          body: JSON.stringify(row),
+        });
+        const text = await res.text();
+        return { ok: res.ok || res.status === 201, status: res.status, text };
+      }
+
+      let payloads = [];
+
+      document.getElementById("btn-scan").onclick = () => {
+        document.getElementById("out").innerHTML = "";
+        if (!SB_URL || !SB_KEY) {
+          log('<span class="err">config.js sem SUPABASE_URL / ANON_KEY</span>');
+          return;
+        }
+        let pending = [];
+        let records = [];
+        try {
+          pending = JSON.parse(localStorage.getItem(PENDING_KEY) || "[]");
+        } catch (_) {}
+        try {
+          records = JSON.parse(localStorage.getItem(STORAGE_KEY) || "[]");
+        } catch (_) {}
+        const fromPending = pending
+          .filter((e) => e.type === "abastecimento" || e.type === "transferencia")
+          .map((e) => e.payload);
+        const fromRecords = records
+          .filter((r) => r.source === "posto")
+          .map((r) => r);
+        const byId = new Map();
+        [...fromRecords, ...fromPending].forEach((p) => {
+          if (p && p.id) byId.set(p.id, p);
+        });
+        payloads = [...byId.values()];
+        log(`<strong>Fila pendente:</strong> ${pending.length} evento(s)`);
+        log(`<strong>Registros posto locais:</strong> ${fromRecords.length}`);
+        log(`<strong>A enviar (únicos):</strong> ${payloads.length}`);
+        if (payloads.length) {
+          log("<pre>" + JSON.stringify(payloads, null, 2) + "</pre>");
+        }
+      };
+
+      document.getElementById("btn-send").onclick = async () => {
+        if (!payloads.length) {
+          log('<span class="err">Clique primeiro em "Ler fila e registros locais".</span>');
+          return;
+        }
+        let ok = 0;
+        let fail = 0;
+        for (const p of payloads) {
+          const isTransfer = p.kind === "transferencia" || p.vehicle === "TRANSFERENCIA";
+          if (isTransfer) {
+            try {
+              const r = await postTransfer(p);
+              if (r.ok) {
+                log(`<span class="ok">OK transferência ${p.liters}L — ${r.text === "ja gravada" ? "já estava no banco" : "enviada"}</span>`);
+                ok++;
+              } else {
+                log(`<span class="err">Falha transferência: HTTP ${r.status} — ${r.text.slice(0, 200)}</span>`);
+                fail++;
+              }
+            } catch (e) {
+              log(`<span class="err">Erro rede: ${e}</span>`);
+              fail++;
+            }
+            continue;
+          }
+          const row = buildRow(p);
+          if (!row.vehicle || !row.fuel_type || !row.liters) {
+            log(`<span class="err">Ignorado (incompleto): ${p.id}</span>`);
+            fail++;
+            continue;
+          }
+          try {
+            const r = await postRow(row);
+            if (r.ok || (r.status === 409 && /duplicate|unique/i.test(r.text))) {
+              log(`<span class="ok">OK ${row.vehicle} ${row.liters}L — id ${p.id}</span>`);
+              ok++;
+            } else {
+              log(
+                `<span class="err">Falha ${row.vehicle}: HTTP ${r.status} — ${r.text.slice(0, 200)}</span>`
+              );
+              fail++;
+            }
+          } catch (e) {
+            log(`<span class="err">Erro rede: ${e}</span>`);
+            fail++;
+          }
+        }
+        log(`<strong>Resumo:</strong> ${ok} enviado(s), ${fail} falha(s).`);
+        if (ok > 0) {
+          log("No app principal, a fila pode ser limpa manualmente se ainda aparecer pendente.");
+        }
+      };
+    </script>
+  </body>
+</html>

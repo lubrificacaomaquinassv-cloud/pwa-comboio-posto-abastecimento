@@ -1,6 +1,6 @@
-const CACHE_NAME = "comboio-posto-v19";
+const CACHE_NAME = "comboio-posto-v24";
 /** Bump with index.html script query + app.js SW_URL when config/sync logic changes. */
-const ASSET_VER = "19";
+const ASSET_VER = "24";
 const APP_SHELL = [
   "./index.html",
   `./config.js?v=${ASSET_VER}`,

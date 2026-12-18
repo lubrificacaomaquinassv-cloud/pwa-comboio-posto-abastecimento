@@ -10,7 +10,12 @@ const POST_FUEL_OPTIONS = [
   "Diesel S-500 Comum",
 ];
 const RECEIPT_FUEL_OPTIONS = [...POST_FUEL_OPTIONS];
+const TRANSFER_FUEL_DB = "DIESEL S-500 ADITIVADO";
+const POSTO_MODE_ABAST = "abastecimento";
+const POSTO_MODE_TRANSF = "transferencia";
 const API_BASE_URL = (window.APP_API_BASE_URL || "").replace(/\/$/, "");
+const SUPABASE_URL = (window.SUPABASE_URL || "").replace(/\/$/, "");
+const SUPABASE_ANON_KEY = window.SUPABASE_ANON_KEY || "";
 
 /** URL POST de sync: Node usa /lancamentos; Google Apps Script usa so o URL /exec. */
 function syncPostUrl() {
@@ -48,6 +53,22 @@ const newFuelOptionInput = document.getElementById("new-fuel-option");
 const fuelOptionsList = document.getElementById("fuel-options-list");
 const lubeObservationWrap = document.getElementById("lube-observation-wrap");
 const lubeObservationInput = document.getElementById("lubeObservation");
+const postoModeAbastBtn = document.getElementById("posto-mode-abast");
+const postoModeTransfBtn = document.getElementById("posto-mode-transf");
+const postoModeHint = document.getElementById("posto-mode-hint");
+const postoAbastFrota = document.getElementById("posto-abast-frota");
+const postoAbastCampo = document.getElementById("posto-abast-campo");
+const postoTransferFields = document.getElementById("posto-transfer-fields");
+const vehicleInput = document.getElementById("vehicle");
+const fuelSubmitBtn = document.getElementById("fuel-submit-btn");
+const transferRemInput = document.getElementById("transferRem");
+const transferOperatorInput = document.getElementById("transferOperator");
+const transferAposAbastInput = document.getElementById("transferAposAbast");
+const transferObsInput = document.getElementById("transferObs");
+const frotaSuggestionsList = document.getElementById("frota-suggestions");
+const FROTA_DATALIST_STATIC = ["GALAO", "DRONE", "TRANSFERENCIA"];
+
+let postoLaunchMode = POSTO_MODE_ABAST;
 
 function attachTrailingBlocks(mode) {
   if (mode === "posto") {
@@ -88,7 +109,262 @@ function enterWorkspace(mode) {
   document.title = isPosto ? "Posto | Abastecimento frota" : "Comboio | Abastecimento frota";
   fillFuelSelects();
   renderFuelOptionsSettings();
+  if (isPosto) {
+    setPostoMode(postoLaunchMode);
+    refreshFrotaSuggestions();
+  }
   window.scrollTo(0, 0);
+}
+
+async function refreshFrotaSuggestions() {
+  if (!frotaSuggestionsList) return;
+  const seen = new Set(FROTA_DATALIST_STATIC.map((s) => s.toUpperCase()));
+  const options = [...FROTA_DATALIST_STATIC];
+  if (supabaseConfigured() && navigator.onLine) {
+    try {
+      const rows = await supabaseGet(
+        "dim_frota?select=id_frota&ativo=eq.true&order=id_frota.asc&limit=500"
+      );
+      rows.forEach((r) => {
+        const id = String(r.id_frota || "").trim();
+        if (!id || seen.has(id.toUpperCase())) return;
+        seen.add(id.toUpperCase());
+        options.push(id);
+      });
+    } catch (err) {
+      console.warn("Nao foi possivel carregar dim_frota:", err);
+    }
+  }
+  frotaSuggestionsList.innerHTML = options
+    .map((v) => `<option value="${escapeHtml(v)}"></option>`)
+    .join("");
+}
+
+function supabaseConfigured() {
+  return Boolean(SUPABASE_URL && SUPABASE_ANON_KEY);
+}
+
+function setPostoMode(mode) {
+  postoLaunchMode = mode === POSTO_MODE_TRANSF ? POSTO_MODE_TRANSF : POSTO_MODE_ABAST;
+  const isTransf = postoLaunchMode === POSTO_MODE_TRANSF;
+  postoModeAbastBtn?.classList.toggle("active", !isTransf);
+  postoModeTransfBtn?.classList.toggle("active", isTransf);
+  postoAbastFrota?.classList.toggle("hidden", isTransf);
+  postoAbastCampo?.classList.toggle("hidden", isTransf);
+  postoTransferFields?.classList.toggle("hidden", !isTransf);
+  if (postoModeHint) {
+    postoModeHint.textContent = isTransf
+      ? "Transferência de Diesel S-500 do tanque do posto para o comboio (não é abastecimento de frota)."
+      : "Abastecimento de frota no posto. Para carregar o comboio, use Transferência → Comboio.";
+  }
+  if (fuelSubmitBtn) {
+    fuelSubmitBtn.textContent = isTransf ? "Registrar transferência" : "Salvar abastecimento";
+  }
+  if (vehicleInput) {
+    vehicleInput.required = !isTransf;
+    if (isTransf) {
+      vehicleInput.value = "TRANSFERENCIA";
+    } else if (vehicleInput.value.toUpperCase() === "TRANSFERENCIA") {
+      vehicleInput.value = "";
+    }
+  }
+  if (fuelTypeSelect) {
+    fuelTypeSelect.required = !isTransf;
+  }
+  const hr = document.getElementById("hourmeterOdometer");
+  const wf = document.getElementById("workFront");
+  const wt = document.getElementById("workType");
+  const op = document.getElementById("operatorDriver");
+  if (hr) hr.required = !isTransf;
+  if (wf) wf.required = !isTransf;
+  if (wt) wt.required = !isTransf;
+  if (op) op.required = !isTransf;
+  if (transferOperatorInput) {
+    transferOperatorInput.required = isTransf;
+  }
+}
+
+function localDayBoundsFromDateTimeLocal(value) {
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) {
+    const now = new Date();
+    return {
+      start: new Date(now.getFullYear(), now.getMonth(), now.getDate()).toISOString(),
+      end: new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1).toISOString(),
+    };
+  }
+  return {
+    start: new Date(d.getFullYear(), d.getMonth(), d.getDate()).toISOString(),
+    end: new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1).toISOString(),
+  };
+}
+
+async function supabaseGet(pathQuery) {
+  const response = await fetch(`${SUPABASE_URL}/rest/v1/${pathQuery}`, {
+    headers: {
+      apikey: SUPABASE_ANON_KEY,
+      Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+    },
+  });
+  if (!response.ok) {
+    throw new Error(await response.text());
+  }
+  const data = await response.json();
+  return Array.isArray(data) ? data : [];
+}
+
+async function resolveTransferCreatedAt(dateTimeLocal, aposAbast) {
+  const fallback = toIsoFromDateTimeLocal(dateTimeLocal);
+  if (!supabaseConfigured() || !navigator.onLine) {
+    return fallback;
+  }
+  const { start, end } = localDayBoundsFromDateTimeLocal(dateTimeLocal);
+  const enc = encodeURIComponent;
+  try {
+    if (aposAbast) {
+      const rows = await supabaseGet(
+        `comboio_v2?select=created_at&created_at=gte.${enc(start)}&created_at=lt.${enc(end)}&order=created_at.desc&limit=1`
+      );
+      if (rows[0]?.created_at) {
+        return new Date(new Date(rows[0].created_at).getTime() + 60000).toISOString();
+      }
+      return fallback;
+    }
+    const rows = await supabaseGet(
+      `comboio_v2?select=created_at&created_at=gte.${enc(start)}&created_at=lt.${enc(end)}&order=created_at.asc&limit=1`
+    );
+    if (rows[0]?.created_at) {
+      return new Date(new Date(rows[0].created_at).getTime() - 60000).toISOString();
+    }
+  } catch (err) {
+    console.warn("Nao foi possivel ordenar transferencia vs comboio:", err);
+  }
+  return fallback;
+}
+
+async function transferAlreadyRecorded(payload) {
+  const data = String(payload.data || String(payload.dateTimeLocal || payload.createdAt || "").slice(0, 10));
+  const liters = Number(payload.liters);
+  if (!data || !Number.isFinite(liters) || liters <= 0) return false;
+  const enc = encodeURIComponent;
+  try {
+    const rows = await supabaseGet(
+      `combustivel_transferencia?select=observacao&data=eq.${enc(data)}&origem=eq.POSTO&destino=eq.COMBOIO&quantidade_l=eq.${enc(String(liters))}&limit=20`
+    );
+    const marker = payload.id ? `app:${payload.id}` : "";
+    return rows.some((row) => {
+      const obs = String(row.observacao || "");
+      if (marker && obs.includes(marker)) return true;
+      return false;
+    });
+  } catch (err) {
+    console.warn("Nao foi possivel checar transferencia duplicada:", err);
+    return false;
+  }
+}
+
+async function syncTransferenciaSupabase(payload) {
+  if (!supabaseConfigured()) {
+    throw new Error("Supabase nao configurado");
+  }
+  if (await transferAlreadyRecorded(payload)) {
+    return;
+  }
+  const createdAt = await resolveTransferCreatedAt(
+    payload.dateTimeLocal || payload.createdAt,
+    Boolean(payload.aposAbastecimentosHoje)
+  );
+  const obsParts = [];
+  if (payload.operator) {
+    obsParts.push(`Responsavel: ${payload.operator}`);
+  }
+  if (payload.observacao) {
+    obsParts.push(payload.observacao);
+  }
+  if (payload.aposAbastecimentosHoje) {
+    obsParts.push("Carga apos abastecimentos comboio no dia (PWA posto)");
+  }
+  if (payload.id) {
+    obsParts.push(`app:${payload.id}`);
+  }
+  const row = {
+    data: String(payload.data || createdAt.slice(0, 10)),
+    combustivel: TRANSFER_FUEL_DB,
+    origem: "POSTO",
+    destino: "COMBOIO",
+    quantidade_l: Number(payload.liters),
+    saldo_remanescente_l:
+      payload.remanescenteL != null && payload.remanescenteL !== ""
+        ? Number(payload.remanescenteL)
+        : null,
+    observacao: obsParts.length ? obsParts.join(" | ") : null,
+    created_at: createdAt,
+  };
+  const response = await fetch(`${SUPABASE_URL}/rest/v1/combustivel_transferencia`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      apikey: SUPABASE_ANON_KEY,
+      Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+      Prefer: "return=minimal",
+    },
+    body: JSON.stringify(row),
+  });
+  if (!response.ok) {
+    throw new Error(await response.text());
+  }
+}
+
+function buildPostoAbastRow(payload) {
+  const createdAt = toIsoFromDateTimeLocal(
+    payload.dateTimeLocal || payload.createdAt || payload.fuelDateTime
+  );
+  const vehicle = String(payload.vehicle || "").trim();
+  const fuelType = String(payload.fuelType || "").trim();
+  const liters = Number(payload.liters);
+  return {
+    id: payload.id,
+    vehicle,
+    fuel_type: fuelType,
+    liters,
+    operator: String(payload.operatorDriver || payload.operator || "").trim() || null,
+    hourmeter: String(payload.hourmeterOdometer || payload.hourmeter || "").trim() || null,
+    work_front: String(payload.workFront || "").trim() || null,
+    work_type: String(payload.workType || "").trim() || null,
+    frente_trabalho: String(payload.workFront || "").trim() || null,
+    created_at: createdAt,
+    origem: "POSTO",
+  };
+}
+
+async function syncAbastecimentoPostoSupabase(payload) {
+  if (!supabaseConfigured()) {
+    throw new Error("Supabase nao configurado");
+  }
+  const row = buildPostoAbastRow(payload);
+  if (!row.vehicle || !row.fuel_type || Number.isNaN(row.liters) || row.liters <= 0) {
+    throw new Error("Payload de abastecimento incompleto");
+  }
+  // View public.posto ja define origem no trigger; evita conflito de coluna.
+  delete row.origem;
+  const response = await fetch(`${SUPABASE_URL}/rest/v1/posto`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      apikey: SUPABASE_ANON_KEY,
+      Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+      Prefer: "return=minimal",
+    },
+    body: JSON.stringify(row),
+  });
+  if (response.ok || response.status === 201) {
+    return;
+  }
+  const body = await response.text();
+  if (response.status === 409 && /duplicate|unique/i.test(body)) {
+    return;
+  }
+  throw new Error(body || `HTTP ${response.status}`);
 }
 
 function getNowLocalDateTimeInputValue() {
@@ -190,10 +466,30 @@ function savePendingSyncEvents(events) {
   localStorage.setItem(PENDING_SYNC_STORAGE_KEY, JSON.stringify(events));
 }
 
+function canSyncEventType(type) {
+  if (type === "transferencia" || type === "abastecimento") {
+    return supabaseConfigured();
+  }
+  return Boolean(API_BASE_URL);
+}
+
 function updateDbSyncStatus(customText) {
-  const pending = getPendingSyncEvents().length;
-  if (!API_BASE_URL) {
-    dbSyncStatus.textContent = "Banco nao configurado (defina window.APP_API_BASE_URL).";
+  const queue = getPendingSyncEvents();
+  const pending = queue.length;
+  const canPostoSb = supabaseConfigured();
+  const canComboioApi = Boolean(API_BASE_URL);
+  if (!canPostoSb && !canComboioApi) {
+    dbSyncStatus.textContent =
+      "Banco: configure Supabase em config.js (posto) ou APP_API_BASE_URL (comboio).";
+    dbSyncStatus.className = "connection-status offline";
+    return;
+  }
+  if (
+    pending > 0 &&
+    queue.every((ev) => !canSyncEventType(ev.type)) &&
+    queue.some((ev) => ev.type === "recebimento")
+  ) {
+    dbSyncStatus.textContent = `${pending} lancamento(s) de comboio aguardam APP_API_BASE_URL.`;
     dbSyncStatus.className = "connection-status offline";
     return;
   }
@@ -206,35 +502,87 @@ function updateDbSyncStatus(customText) {
   dbSyncStatus.className = "connection-status offline";
 }
 
+async function postLegacySync(event) {
+  const url = syncPostUrl() + "?payload=" + encodeURIComponent(JSON.stringify(event));
+  const response = await fetch(url);
+  const text = await response.text();
+  let data = null;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    return false;
+  }
+  if (!data || data.ok === false) {
+    console.error("Sync recusado:", data && data.error);
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Envia a fila pendente. Critico: um item com erro NAO pode travar os demais
+ * (ex.: transferencia falha e bloqueia todos os abastecimentos atras).
+ */
 async function processPendingSyncEvents() {
-  if (!API_BASE_URL || !navigator.onLine) {
+  if (!navigator.onLine) {
     updateDbSyncStatus();
     return;
   }
-  let queue = getPendingSyncEvents();
-  while (queue.length) {
-    const event = queue[0];
+  const queue = getPendingSyncEvents();
+  if (!queue.length) {
+    updateDbSyncStatus();
+    return;
+  }
+  const remaining = [];
+  let lastError = "";
+
+  for (const event of queue) {
     try {
-      const url = syncPostUrl() + "?payload=" + encodeURIComponent(JSON.stringify(event));
-      const response = await fetch(url);
-      const text = await response.text();
-      let data = null;
-      try {
-        data = JSON.parse(text);
-      } catch {
-        break;
+      if (event.type === "transferencia") {
+        if (!supabaseConfigured()) {
+          remaining.push(event);
+          continue;
+        }
+        await syncTransferenciaSupabase(event.payload);
+      } else if (event.type === "abastecimento") {
+        if (supabaseConfigured()) {
+          await syncAbastecimentoPostoSupabase(event.payload);
+        } else if (!API_BASE_URL) {
+          remaining.push(event);
+          continue;
+        } else {
+          const delivered = await postLegacySync(event);
+          if (!delivered) {
+            remaining.push(event);
+            lastError = "Envio legado falhou";
+            continue;
+          }
+        }
+      } else if (!API_BASE_URL) {
+        remaining.push(event);
+        continue;
+      } else {
+        const delivered = await postLegacySync(event);
+        if (!delivered) {
+          remaining.push(event);
+          lastError = "Envio legado falhou";
+          continue;
+        }
       }
-      if (!data || data.ok === false) {
-        console.error("Sync recusado:", data && data.error);
-        break;
-      }
-      queue = queue.slice(1);
-      savePendingSyncEvents(queue);
-    } catch {
-      break;
+    } catch (err) {
+      console.error("Sync falhou:", event.type, err);
+      lastError = err && err.message ? String(err.message) : String(err);
+      remaining.push(event);
+      continue;
     }
   }
-  updateDbSyncStatus();
+
+  savePendingSyncEvents(remaining);
+  if (lastError && remaining.length) {
+    updateDbSyncStatus(`Envio ao banco falhou: ${lastError.slice(0, 120)}`);
+  } else {
+    updateDbSyncStatus();
+  }
 }
 
 function enqueueSyncEvent(type, payload) {
@@ -337,9 +685,12 @@ function renderRecentPosto() {
     const li = document.createElement("li");
     li.className = "recent-item";
     li.setAttribute("role", "row");
+    const isTr = record.kind === POSTO_MODE_TRANSF;
+    const frota = isTr ? "TRANSFERENCIA" : String(record.vehicle || "-");
+    const comb = isTr ? "→ Comboio S-500" : String(record.fuelType || "-");
     li.innerHTML = `
-      <span class="recent-cell">${escapeHtml(String(record.vehicle || "-"))}</span>
-      <span class="recent-cell">${escapeHtml(String(record.fuelType || "-"))}</span>
+      <span class="recent-cell">${escapeHtml(frota)}</span>
+      <span class="recent-cell">${escapeHtml(comb)}</span>
       <span class="recent-cell">${escapeHtml(String(record.liters || "0"))} L</span>
     `;
     recentPostoList.appendChild(li);
@@ -397,20 +748,58 @@ function updateConnectionStatus() {
 form.addEventListener("submit", (event) => {
   event.preventDefault();
   const formData = new FormData(form);
+  const dateTimeLocal = String(formData.get("fuelDateTime") || "");
+  const liters = Number(formData.get("liters"));
+  if (Number.isNaN(liters) || liters <= 0) return;
+
+  if (postoLaunchMode === POSTO_MODE_TRANSF) {
+    const operator = String(formData.get("transferOperator") || "").trim();
+    if (!operator) return;
+    const remRaw = String(formData.get("transferRem") || "").trim();
+    const remanescenteL = remRaw === "" ? null : Number(remRaw);
+    if (remanescenteL != null && (Number.isNaN(remanescenteL) || remanescenteL < 0)) return;
+    const record = {
+      id: makeId(),
+      kind: POSTO_MODE_TRANSF,
+      vehicle: "TRANSFERENCIA",
+      fuelType: TRANSFER_FUEL_DB,
+      liters: liters.toFixed(1),
+      operator,
+      remanescenteL,
+      aposAbastecimentosHoje: Boolean(formData.get("transferAposAbast")),
+      observacao: String(formData.get("transferObs") || "").trim(),
+      dateTimeLocal,
+      data: dateTimeLocal.slice(0, 10),
+      source: "posto",
+      createdAt: toIsoFromDateTimeLocal(dateTimeLocal),
+    };
+    const records = getRecords();
+    records.push(record);
+    saveRecords(records);
+    enqueueSyncEvent("transferencia", record);
+    form.reset();
+    fuelDateTimeInput.value = getNowLocalDateTimeInputValue();
+    setPostoMode(POSTO_MODE_TRANSF);
+    renderAll();
+    return;
+  }
+
   const fuelType = String(formData.get("fuelType") || "").trim();
   if (!POST_FUEL_OPTIONS.includes(fuelType)) return;
 
   const record = {
     id: makeId(),
+    kind: POSTO_MODE_ABAST,
     vehicle: formData.get("vehicle"),
     fuelType,
-    liters: Number(formData.get("liters")).toFixed(1),
+    liters: liters.toFixed(1),
     operatorDriver: String(formData.get("operatorDriver") || "").trim(),
     hourmeterOdometer: String(formData.get("hourmeterOdometer") || "").trim(),
     workFront: String(formData.get("workFront") || "").trim(),
     workType: String(formData.get("workType") || "").trim(),
+    dateTimeLocal,
     source: "posto",
-    createdAt: toIsoFromDateTimeLocal(String(formData.get("fuelDateTime") || "")),
+    createdAt: toIsoFromDateTimeLocal(dateTimeLocal),
   };
 
   const records = getRecords();
@@ -421,6 +810,7 @@ form.addEventListener("submit", (event) => {
   fuelDateTimeInput.value = getNowLocalDateTimeInputValue();
   fillFuelSelects();
   renderFuelOptionsSettings();
+  setPostoMode(POSTO_MODE_ABAST);
   renderAll();
 });
 
@@ -487,6 +877,13 @@ fuelSettingsForm.addEventListener("submit", (event) => {
 gatePostoButton.addEventListener("click", () => enterWorkspace("posto"));
 gateComboioButton.addEventListener("click", () => enterWorkspace("comboio"));
 changeAreaButton.addEventListener("click", () => showGate());
+postoModeAbastBtn?.addEventListener("click", () => setPostoMode(POSTO_MODE_ABAST));
+postoModeTransfBtn?.addEventListener("click", () => setPostoMode(POSTO_MODE_TRANSF));
+vehicleInput?.addEventListener("input", () => {
+  if (String(vehicleInput.value || "").trim().toUpperCase() === "TRANSFERENCIA") {
+    setPostoMode(POSTO_MODE_TRANSF);
+  }
+});
 receiptForm.querySelectorAll('input[name="lubeActions"]').forEach((checkbox) => {
   checkbox.addEventListener("change", toggleLubeObservationField);
 });
@@ -494,7 +891,7 @@ window.addEventListener("online", updateConnectionStatus);
 window.addEventListener("offline", updateConnectionStatus);
 window.addEventListener("online", processPendingSyncEvents);
 
-const SW_URL = "./sw.js?v=19";
+const SW_URL = "./sw.js?v=24";
 
 if ("serviceWorker" in navigator) {
   window.addEventListener("load", async () => {
@@ -511,6 +908,7 @@ if ("serviceWorker" in navigator) {
 
 fillFuelSelects();
 renderFuelOptionsSettings();
+setPostoMode(POSTO_MODE_ABAST);
 setDefaultDateTimes();
 toggleLubeObservationField();
 updateOrderPreview();

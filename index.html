@@ -79,11 +79,34 @@
               </div>
             </div>
             <div class="form-section">
+              <p class="form-section-kicker">Frota — tipo de lançamento</p>
+              <div class="mode-switch" role="group" aria-label="Abastecimento ou transferencia para comboio">
+                <button type="button" id="posto-mode-abast" class="mode-btn active">Abastecimento</button>
+                <button type="button" id="posto-mode-transf" class="mode-btn">Transferência → Comboio</button>
+              </div>
+              <p id="posto-mode-hint" class="subtitle field-hint-inline">
+                Abastecimento de frota no posto. Para carregar o comboio, use <strong>Transferência → Comboio</strong>
+                (Diesel S-500).
+              </p>
+            </div>
+            <div id="posto-abast-frota" class="form-section">
               <p class="form-section-kicker">Frota e combustivel</p>
               <div class="form-grid">
                 <label>
                   Frota/Equipamento
-                  <input id="vehicle" name="vehicle" required placeholder="Ex.: PATROLA-07" />
+                  <input
+                    id="vehicle"
+                    name="vehicle"
+                    required
+                    placeholder="Ex.: 3363, GALAO, DRONE"
+                    list="frota-suggestions"
+                    autocomplete="off"
+                  />
+                  <datalist id="frota-suggestions">
+                    <option value="GALAO"></option>
+                    <option value="DRONE"></option>
+                    <option value="TRANSFERENCIA"></option>
+                  </datalist>
                 </label>
                 <label>
                   Combustivel
@@ -102,7 +125,45 @@
                 </label>
               </div>
             </div>
-            <div class="form-section">
+            <div id="posto-transfer-fields" class="form-section hidden">
+              <p class="form-section-kicker">Carga POSTO → COMBOIO (S-500)</p>
+              <div class="form-grid">
+                <label>
+                  Remanescente no comboio antes da carga (L)
+                  <input
+                    id="transferRem"
+                    name="transferRem"
+                    type="number"
+                    step="0.1"
+                    min="0"
+                    placeholder="0 se vazio ou não mediu"
+                  />
+                </label>
+                <label class="field-span-full">
+                  Operador / responsável
+                  <input
+                    id="transferOperator"
+                    name="transferOperator"
+                    placeholder="Nome do abastecedor"
+                    required
+                  />
+                </label>
+                <label class="checkbox-line field-span-full">
+                  <input type="checkbox" id="transferAposAbast" name="transferAposAbast" />
+                  Carga <strong>depois</strong> dos abastecimentos do comboio já lançados nesta data
+                </label>
+                <label class="field-span-full">
+                  Observação (opcional)
+                  <textarea
+                    id="transferObs"
+                    name="transferObs"
+                    rows="2"
+                    placeholder="Ex.: régua, bomba, conferência"
+                  ></textarea>
+                </label>
+              </div>
+            </div>
+            <div id="posto-abast-campo" class="form-section">
               <p class="form-section-kicker">Operacao no campo</p>
               <div class="form-grid">
                 <label>
@@ -129,12 +190,12 @@
                 </label>
               </div>
             </div>
-            <button type="submit">Salvar</button>
+            <button type="submit" id="fuel-submit-btn">Salvar abastecimento</button>
           </form>
         </section>
 
         <section id="recent-posto-section" class="card">
-          <h2>Ultimos 5 abastecimentos (posto)</h2>
+          <h2>Ultimos 5 lancamentos (posto)</h2>
           <div class="recent-table" role="table" aria-label="Ultimos abastecimentos no posto">
             <div class="recent-row recent-head" role="row">
               <span role="columnheader">Placa/Frota</span>
@@ -321,7 +382,7 @@
       </div>
     </main>
 
-    <script src="./config.js?v=19"></script>
-    <script src="./app.js?v=19"></script>
+    <script src="./config.js?v=24"></script>
+    <script src="./app.js?v=24"></script>
   </body>
 </html>
